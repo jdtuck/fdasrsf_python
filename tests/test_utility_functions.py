@@ -8,8 +8,10 @@ built extensions skips rather than errors.
 
 import numpy as np
 import pytest
+from scipy.interpolate import interp1d
 
 import fdasrsf as fs
+import fdasrsf.geometry
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +362,33 @@ def test_invert_gamma_is_involutive():
     np.testing.assert_allclose(gam_ii, gam, atol=2e-2)
 
 
+def test_invert_gamma_pchip_is_accurate_on_a_smooth_warp():
+    # invertGamma interpolates with a shape-preserving cubic (pchip), as
+    # MATLAB's invertGamma, so a smooth warp is inverted far more accurately
+    # than the linear interpolation it replaced
+    t = np.linspace(0, 1, 101)
+    gam = t**2  # exact inverse is sqrt(t)
+    gami = fs.invertGamma(gam)
+    linear = interp1d(gam, t)(t)
+    linear = (linear - linear[0]) / (linear[-1] - linear[0])
+    err_pchip = np.abs(gami - np.sqrt(t)).max()
+    err_linear = np.abs(linear - np.sqrt(t)).max()
+    assert err_pchip < 1e-5
+    assert err_pchip < err_linear / 50
+
+
+def test_invert_gamma_merges_repeated_values():
+    # a warp with a flat piece repeats values of gam; they are merged, taking
+    # the mean of their x values, so the interpolation has distinct abscissae
+    t = np.linspace(0, 1, 101)
+    gam = np.clip((t - 0.2) / 0.6, 0, 1)
+    gami = fs.invertGamma(gam)
+    assert np.all(np.isfinite(gami))
+    assert gami[0] == pytest.approx(0.0, abs=1e-12)
+    assert gami[-1] == pytest.approx(1.0, abs=1e-12)
+    assert np.all(np.diff(gami) >= -1e-12)
+
+
 def test_sqrt_mean_of_identities_is_identity():
     M, N = 101, 5
     gam = np.tile(np.linspace(0, 1, M), (N, 1)).T  # (M, N) identities
@@ -383,6 +412,35 @@ def test_rgam_shape_and_endpoints():
     np.testing.assert_allclose(gam[0, :], 0, atol=1e-8)
     np.testing.assert_allclose(gam[-1, :], 1, atol=1e-8)
     assert np.all(np.diff(gam, axis=0) >= -1e-8)
+
+
+def test_rgam_draws_a_tangent_vector_at_the_identity():
+    # rgam builds v from two Fourier terms with no constant term, so v is a
+    # tangent vector at psi = 1: exp_map then gives a unit-norm psi and
+    # cumtrapz(psi^2) already reaches 1, making the rescaling a no-op
+    N, num = 101, 50
+    time = np.linspace(0, 1, N)
+    np.random.seed(0)
+    gam = fs.rgam(N, sigma=0.3, num=num)
+    for k in range(num):
+        psi = np.sqrt(np.gradient(gam[:, k], time[1] - time[0]))
+        # unit L2 norm to the accuracy of the trapezoid rule on the grid
+        assert fs.geometry.inner_product(psi, psi) == pytest.approx(1.0, abs=1e-3)
+
+
+def test_rgam_mu_gam_projects_onto_the_tangent_space_at_the_mean():
+    # with mu_gam the warps are centred on it: the Karcher mean of a large
+    # sample returns mu_gam, and the deviation shrinks with the sample size
+    N = 101
+    np.random.seed(1)
+    mu_gam = fs.rgam(N, sigma=0.2, num=1)[:, 0]
+    gam = fs.rgam(N, sigma=0.1, num=400, mu_gam=mu_gam)
+    assert gam.shape == (N, 400)
+    np.testing.assert_allclose(gam[0, :], 0, atol=1e-8)
+    np.testing.assert_allclose(gam[-1, :], 1, atol=1e-8)
+    assert np.all(np.diff(gam, axis=0) >= -1e-8)
+    gam_mu = fs.SqrtMean(gam)[1]
+    np.testing.assert_allclose(gam_mu, mu_gam, atol=2e-2)
 
 
 def test_cumtrapzmid_matches_plain_from_start():

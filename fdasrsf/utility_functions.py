@@ -6,6 +6,7 @@ moduleauthor:: J. Derek Tucker <jdtuck@sandia.gov>
 """
 
 from scipy.interpolate import UnivariateSpline, CubicSpline, interp1d
+from scipy.interpolate import PchipInterpolator
 from scipy.integrate import trapezoid, cumulative_trapezoid
 from scipy.linalg import norm, svd, cholesky, inv, pinv
 from scipy.stats.mstats import mquantiles
@@ -16,6 +17,7 @@ from numpy import ones, real, pi, cumsum, fabs, cov, diagflat, inner
 from numpy import gradient, column_stack, append, mean, hstack, median
 from numpy import insert, vectorize, ceil, mod, array, percentile, dot
 from numpy import exp, argmax, abs, sign, take, reshape, newaxis, asarray
+from numpy import unique, bincount, argsort
 from joblib import Parallel, delayed
 import numpy.random as rn
 import optimum_reparamN2 as orN2
@@ -525,8 +527,14 @@ def invertGamma(gam):
     """
     N = gam.size
     x = linspace(0, 1, N)
-    s = interp1d(gam, x)
-    gamI = s(x)
+    # shape-preserving cubic (pchip), as MATLAB's invertGamma; repeated values
+    # of gam (flat pieces) are merged, taking the mean of their x values
+    gu, inv = unique(gam, return_inverse=True)
+    if gu.size < N:
+        xu = bincount(inv.ravel(), weights=x) / bincount(inv.ravel())
+    else:
+        xu = x[argsort(gam)]
+    gamI = PchipInterpolator(gu, xu, extrapolate=True)(x)
     gamI = (gamI - gamI[0]) / (gamI[-1] - gamI[0])
     return gamI
 
@@ -848,9 +856,9 @@ def rgam(N, sigma, num, mu_gam=None):
     Generates random warping functions
 
     :param N: length of warping function
-    :param sigma: variance of warping functions
+    :param sigma: standard deviation of the Fourier coefficients
     :param num: number of warping functions
-    :param mu_gam mean warping function (default identity)
+    :param mu_gam: mean warping function (default identity)
     :return: gam: numpy ndarray of warping functions
 
     """
@@ -866,8 +874,9 @@ def rgam(N, sigma, num, mu_gam=None):
 
     omega = 2 * pi
     for k in range(0, num):
-        alpha_i = rn.normal(scale=sigma)
-        v = alpha_i * ones(N)
+        # tangent vector at the identity: two Fourier terms and no constant
+        # term, as MATLAB's rgam (a constant is not a tangent vector at psi=1)
+        v = zeros(N)
         cnt = 1
         for l in range(2, 4):
             alpha_i = rn.normal(scale=sigma)
@@ -881,6 +890,9 @@ def rgam(N, sigma, num, mu_gam=None):
             if l % 2 == 0:
                 v = v + alpha_i * sqrt(2) * sin(cnt * omega * time)
 
+        if mu_gam is not None:
+            # project onto the tangent space at mu
+            v = v - geo.inner_product(v, mu) / geo.inner_product(mu, mu) * mu
         psi = geo.exp_map(mu.ravel(), v.ravel())
         gam0 = cumulative_trapezoid(psi * psi, time, initial=0)
         gam[:, k] = (gam0 - gam0.min()) / (gam0.max() - gam0.min())

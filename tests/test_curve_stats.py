@@ -22,8 +22,10 @@ def test_karcher_mean_golden_energy(karcher_fdacurve):
     # keep the optimal rotation when applying the reparameterization (the old
     # value, 0.022668183569717587, reflected curves aligned without rotation),
     # and again when the DP cost moved to a 3x finer grid with q2 interpolated
-    # linearly (scl = 3; it was 0.029669729165135855 at scl = 1 with rounding)
-    assert karcher_fdacurve.E[-1] == pytest.approx(0.014492738411949134, rel=1e-6)
+    # linearly (scl = 3; it was 0.029669729165135855 at scl = 1 with rounding),
+    # and again when invertGamma moved to pchip interpolation, which lowers the
+    # mean energy (it was 0.014492738411949134 with linear interpolation)
+    assert karcher_fdacurve.E[-1] == pytest.approx(0.01258913319937479, rel=1e-6)
 
 
 @pytest.mark.slow
