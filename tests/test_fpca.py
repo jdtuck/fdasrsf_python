@@ -147,3 +147,24 @@ def test_joint_gauss_model_keeps_height_location_link():
     for i in range(200):
         aligned = np.interp(warp.gams[:, i], t, warp.ft[:, i])
         np.testing.assert_allclose(aligned, warp.fs[:, i], atol=0.05)
+
+
+@pytest.mark.parametrize("cls_name", ["fdajpca", "fdajpcah"])
+def test_joint_weight_is_one_without_phase_variability(aligned_fdawarp, cls_name):
+    warp = copy.copy(aligned_fdawarp)
+    M, N = warp.fn.shape
+    warp.gam = np.tile(np.linspace(0, 1, M)[:, None], (1, N))
+    obj = getattr(fs, cls_name)(warp)
+    obj.calc_fpca()
+    assert obj.C == 1
+    assert np.all(np.isfinite(obj.f_pca))
+
+
+def test_joint_weight_is_identified_without_truncation(aligned_fdawarp):
+    # keeping every component gives no information on C, so the number that
+    # explains 99% of the variance is used to choose it
+    full = fs.fdajpca(aligned_fdawarp)
+    full.calc_fpca(no=aligned_fdawarp.fn.shape[1])
+    ref = fs.fdajpca(aligned_fdawarp)
+    ref.calc_fpca(var_exp=0.99)
+    assert full.C == pytest.approx(ref.C)
