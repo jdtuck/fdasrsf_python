@@ -128,3 +128,22 @@ def test_joint_directions_move_features_like_the_data(cls_name, srsf):
     expected = mid + slope * np.array([-1, 0, 1]) * np.sqrt(pca.latent[0])
     peaks = t[pca.f_pca[:, :, 0].argmax(axis=0)]
     np.testing.assert_allclose(peaks, expected, atol=0.02)
+
+
+def test_joint_gauss_model_keeps_height_location_link():
+    t = np.linspace(0, 1, 101)
+    center = np.arange(1, 16) ** 1.5
+    center = 0.4 + 0.05 * (center - center.mean()) / center.std(ddof=1)
+    # taller bumps sit further to the right
+    f = (1 + 4 * (center - 0.4)) * np.exp(-((t[:, None] - center) ** 2) / (2 * 0.08**2))
+    warp = fs.fdawarp(f, t)
+    warp.srsf_align(parallel=False, verbose=False)
+    np.random.seed(1)
+    warp.joint_gauss_model(n=200)
+
+    peaks = t[warp.ft.argmax(axis=0)]
+    assert np.corrcoef(peaks, warp.ft.max(axis=0))[0, 1] > 0.9
+    # gams are warps from the original to the aligned samples: fs = ft(gams)
+    for i in range(200):
+        aligned = np.interp(warp.gams[:, i], t, warp.ft[:, i])
+        np.testing.assert_allclose(aligned, warp.fs[:, i], atol=0.05)

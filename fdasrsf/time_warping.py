@@ -1737,8 +1737,9 @@ class fdawarp:
                 np.sign(qhat[M, ii]) * (qhat[M, ii] * qhat[M, ii]),
                 mididx,
             )
+            # fhat(t) = ft(gamhat(t)), so the inverse maps back to ft
             ft[:, ii] = uf.warp_f_gamma(
-                np.linspace(0, 1, M), fhat[:, ii], gamhat[:, ii]
+                np.linspace(0, 1, M), fhat[:, ii], uf.invertGamma(gamhat[:, ii])
             )
 
         self.rsamps = True
