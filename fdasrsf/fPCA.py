@@ -610,6 +610,8 @@ class fdajpca:
                     gamhat = (gamhat - gamhat.min()) / (gamhat.max() - gamhat.min())
                     if sum(vechat) == 0:
                         gamhat = np.linspace(0, 1, M)
+                    # fn(t) = f(gam(t)), so the inverse maps back to f
+                    gamhat = uf.invertGamma(gamhat)
 
                     fhat = uf.cumtrapzmid(
                         time,
@@ -632,6 +634,8 @@ class fdajpca:
                     gamhat = (gamhat - gamhat.min()) / (gamhat.max() - gamhat.min())
                     if sum(vechat) == 0:
                         gamhat = np.linspace(0, 1, M)
+                    # fn(t) = f(gam(t)), so the inverse maps back to f
+                    gamhat = uf.invertGamma(gamhat)
 
                     f_pca[:, l, k] = uf.warp_f_gamma(np.linspace(0, 1, M), 
                                                      qhat, gamhat)
@@ -898,8 +902,10 @@ class fdajpcah:
         for k in range(0, no):
             for l in range(0, Nstd):
                 qhat = mqn + np.dot(Psi_q[:, k], stds[l] * np.sqrt(sz[k]))
-                hhat = np.dot(Psi_h[:, k], (stds[l] * np.sqrt(sz[k])) / C)
+                hhat = (mh + np.dot(Psi_h[:, k], stds[l] * np.sqrt(sz[k]))) / C
                 gamhat = fs.geometry.h_to_gam(hhat)
+                # fn(t) = f(gam(t)), so the inverse maps back to f
+                gamhat = fs.utility_functions.invertGamma(gamhat)
 
                 if srsf:
                     fhat = fs.utility_functions.cumtrapzmid(
