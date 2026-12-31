@@ -9,9 +9,8 @@ import fdasrsf as fs
 import fdasrsf.utility_functions as uf
 import fdasrsf.geometry as geo
 from scipy.linalg import norm, svd
-from scipy.integrate import trapezoid, cumulative_trapezoid
+from scipy.integrate import cumulative_trapezoid
 from scipy.optimize import fminbound
-from joblib import Parallel, delayed
 import matplotlib.pyplot as plt
 import fdasrsf.plot_style as plot
 
@@ -555,7 +554,6 @@ class fdajpca:
         fn = self.warp_data.fn
         time = self.warp_data.time
         qn = self.warp_data.qn
-        q0 = self.warp_data.q0
         gam = self.warp_data.gam
 
         if 0 in stds:
@@ -590,11 +588,11 @@ class fdajpca:
         mu_psi, gam_mu, psi, vec = uf.SqrtMean(gam, parallel, cores)
 
         # joint fPCA
-        maxval = np.round(np.max(qn2))+1
-        C = fminbound(find_C, 0, maxval, (qn2, vec, q0, no, mu_psi, parallel, srsf, cores))
-        qhat, gamhat, a, U, s, mu_g, g, cov = jointfPCAd(
-            qn2, vec, C, no, mu_psi, parallel, srsf, cores
+        C = choose_C(
+            qn2, vec, time, mididx, srsf, mu_psi,
+            no=no if var_exp is None else None, var_exp=var_exp,
         )
+        a, U, s, mu_g, g, cov = jointfPCAd(qn2, vec, C, no)
 
         # geodesic paths
         q_pca = np.ndarray(shape=(M, Nstd, no), dtype=float)
@@ -833,9 +831,9 @@ class fdajpcah:
         :param id: point to use for f(0) (default = midpoint)
         :param stds: number of standard deviations along gedoesic to compute
                      (default = -1,0,1)
-        :param parallel: run in parallel (default = F)
+        :param parallel: unused, kept for compatibility
         :param srsf: use srsf (default = T)
-        :param cores: number of cores for parallel (default = -1 (all))
+        :param cores: unused, kept for compatibility
         :type id: int
         :type parallel: bool
         :type cores: int
@@ -878,19 +876,16 @@ class fdajpcah:
             m_new = np.sign(fn[mididx, :]) * np.sqrt(np.abs(fn[mididx, :]))
             mqn = np.append(mq_new, m_new.mean())
             qn2 = np.vstack((qn, m_new))
-            q0 = self.warp_data.q0.copy()
         else:
             mqn = fn.mean(axis=1)
-            q0 = self.warp_data.f.copy()
             qn2 = fn.copy()
 
         # calculate vector space of warping functions
         h = geo.gam_to_h(gam)
 
         # joint fPCA
-        maxval = np.round(np.max(qn2)) + 1
-        C = fminbound(find_C_h, 0, maxval, (qn2, h, q0, 0.99, parallel, cores, srsf))
-        qhat, gamhat, cz, Psi_q, Psi_h, sz, U, Uh, Uz = jointfPCAhd(qn2, h, C, var_exp)
+        C = choose_C(qn2, h, time, mididx, srsf, var_exp=var_exp)
+        cz, Psi_q, Psi_h, sz, U, Uh, Uz = jointfPCAhd(qn2, h, C, var_exp)
 
         hc = C * h
         mh = np.mean(hc, axis=1)
@@ -1055,11 +1050,10 @@ class fdajpcah:
         return
 
 
-def jointfPCAd(qn, vec, C, m, mu_psi, parallel, srsf, cores):
+def jointfPCAd(qn, vec, C, m):
     (M, N) = qn.shape
     g = np.vstack((qn, C * vec))
 
-    mu_q = qn.mean(axis=1)
     mu_g = g.mean(axis=1)
 
     K = np.cov(g)
@@ -1071,40 +1065,10 @@ def jointfPCAd(qn, vec, C, m, mu_psi, parallel, srsf, cores):
             tmp = g[:, i] - mu_g
             a[i, j] = np.dot(tmp.T, U[:, j])
 
-    qhat = np.tile(mu_q, (N, 1))
-    qhat = qhat.T
-    qhat = qhat + np.dot(U[0:M, 0:m], a.T)
-
-    vechat = np.dot(U[M:, 0:m], (a/ C).T)
-    if srsf:
-        psihat = np.zeros((M - 1, N))
-        gamhat = np.zeros((M - 1, N))
-    else:
-        psihat = np.zeros((M, N))
-        gamhat = np.zeros((M, N))
-    if parallel:
-        out = Parallel(n_jobs=cores)(
-            delayed(jfpca_sub)(mu_psi, vechat[:, n]) for n in range(N)
-        )
-        gamhat = np.array(out)
-        gamhat = gamhat.transpose()
-    else:
-        for ii in range(0, N):
-            psihat[:, ii] = geo.exp_map(mu_psi, vechat[:, ii])
-            if srsf:
-                gam_tmp = cumulative_trapezoid(
-                    psihat[:, ii] * psihat[:, ii], np.linspace(0, 1, M - 1), 
-                    initial=0)
-            else:
-                gam_tmp = cumulative_trapezoid(
-                    psihat[:, ii] * psihat[:, ii], np.linspace(0, 1, M), 
-                    initial=0)
-            gamhat[:, ii] = (gam_tmp - gam_tmp.min()) / (gam_tmp.max() - gam_tmp.min())
-
     U = U[:, 0:m]
     s = s[0:m]
 
-    return qhat, gamhat, a, U, s, mu_g, g, K
+    return a, U, s, mu_g, g, K
 
 
 def jointfPCAhd(qn, h, C, var_exp=None):
@@ -1155,95 +1119,94 @@ def jointfPCAhd(qn, h, C, var_exp=None):
     Psi_q = U @ Uz[0:no_q, :]
     Psi_h = Uh @ Uz[no_q:, :]
 
-    hhat = Psi_h @ (cz).T
-    gamhat = fs.geometry.h_to_gam(hhat/C)
-
-    qhat = Psi_q @ cz.T + mqn[:, np.newaxis]
-
-    return qhat, gamhat, cz, Psi_q, Psi_h, sz, U, Uh, Uz
+    return cz, Psi_q, Psi_h, sz, U, Uh, Uz
 
 
-def find_C_h(C, qn, h, q0, var_exp, parallel, cores, srsf):
-    qhat, gamhat, cz, Psi_q, Psi_h, sz, U, Uh, Uz = jointfPCAhd(qn, h, C, var_exp)
-    (M, N) = qn.shape
-    if srsf:
-        time = np.linspace(0, 1, M - 1)
-    else:
-        time = np.linspace(0, 1, M)
+def choose_C(qn, vec, time, id, srsf, mu_psi=None, no=None, var_exp=0.99):
+    """
+    Weight of phase relative to amplitude in joint fPCA. It minimizes the error,
+    in the original function space, of the reconstruction from a truncated joint
+    basis. Without truncation the reconstruction does not depend on C.
 
-    d = np.zeros(N)
-    if parallel:
-        out = Parallel(n_jobs=cores)(
-            delayed(find_C_sub)(time, qhat[:, n], gamhat[:, n], q0[:, n], srsf)
-            for n in range(N)
-        )
-        d = np.array(out)
-    else:
-        for i in range(0, N):
-            if srsf:
-                tmp = uf.warp_q_gamma(time, qhat[0: (M - 1), i],
-                                      uf.invertGamma(gamhat[:, i]))
-            else:
-                tmp = uf.warp_f_gamma(time, qhat[:, i],
-                                      uf.invertGamma(gamhat[:, i]))
-            d[i] = trapezoid((tmp - q0[:, i]) * (tmp - q0[:, i]), time)
+    :param qn: amplitude representation, one function per column
+    :param vec: phase representation, one function per column
+    :param time: time points
+    :param id: index of the function value stored in the last row of qn (srsf)
+    :param srsf: whether qn holds SRSFs
+    :param mu_psi: base point of the shooting vectors in vec; None if vec was
+                   computed by gam_to_h
+    :param no: number of components; if None it is chosen from var_exp
+    :param var_exp: proportion of variance explained (default 0.99)
+    """
+    mq = qn.mean(axis=1, keepdims=True)
+    mv = vec.mean(axis=1, keepdims=True)
+    qc = qn - mq
+    vc = vec - mv
+    var_q = np.sum(qc**2)
+    var_v = np.sum(vc**2)
+    if var_q == 0 or var_v <= np.finfo(float).eps * vec.size:
+        return 1.0  # no amplitude or no phase variability
 
-    dout = d.mean()
+    # start from the weight giving amplitude and phase equal total variance
+    C0 = np.sqrt(var_q / var_v)
+    s2 = svd(np.vstack((qc, C0 * vc)), compute_uv=False) ** 2
 
-    return dout
+    def n_for(p):
+        return min(int(np.searchsorted(np.cumsum(s2), p * s2.sum())) + 1, s2.size)
 
+    if no is None:
+        no = n_for(0.99 if var_exp is None else var_exp)
+    if no >= qn.shape[1] - 1:
+        # (nearly) untruncated, so the error would not identify C
+        no = n_for(0.99)
 
-def jfpca_sub(mu_psi, vechat):
-    M = mu_psi.shape[0]
-    psihat = geo.exp_map(mu_psi, vechat)
-    gam_tmp = cumulative_trapezoid(psihat * psihat, np.linspace(0, 1, M), 
-                                   initial=0)
-    gamhat = (gam_tmp - gam_tmp.min()) / (gam_tmp.max() - gam_tmp.min())
+    f = joint_to_f(qn, vec, time, id, srsf, mu_psi)
+    M = qn.shape[0]
 
-    return gamhat
+    def trunc_err(logC):
+        C = np.exp(logC)
+        U, s, Vt = svd(np.vstack((qc, C * vc)), full_matrices=False)
+        g = (U[:, :no] * s[:no]) @ Vt[:no]
+        fhat = joint_to_f(g[:M] + mq, g[M:] / C + mv, time, id, srsf, mu_psi)
+        return np.mean((fhat - f) ** 2)
 
-
-def find_C(C, qn, vec, q0, m, mu_psi, parallel, srsf, cores):
-    qhat, gamhat, a, U, s, mu_g, g, K = jointfPCAd(
-        qn, vec, C, m, mu_psi, parallel, srsf, cores
+    # the error can have several local minima: scan, then refine the best
+    logC = np.log(C0) + np.linspace(-np.log(10), np.log(10), 9)
+    err = [trunc_err(x) for x in logC]
+    j = int(np.argmin(err))
+    x, fval, _, _ = fminbound(
+        trunc_err, logC[max(j - 1, 0)], logC[min(j + 1, 8)], xtol=0.02,
+        full_output=True,
     )
-    (M, N) = qn.shape
-    time = np.linspace(0, 1, M - 1)
-
-    d = np.zeros(N)
-    if parallel:
-        out = Parallel(n_jobs=cores)(
-            delayed(find_C_sub)(time, qhat[:, n], gamhat[:, n], 
-                                q0[:, n])
-            for n in range(N)
-        )
-        d = np.array(out)
-    else:
-        for i in range(0, N):
-            if srsf:
-                time = np.linspace(0, 1, M - 1)
-
-                tmp = uf.warp_q_gamma(
-                    time, qhat[0: (M - 1), i], uf.invertGamma(gamhat[:, i])
-                )
-            else:
-                time = np.linspace(0, 1, M)
-                tmp = uf.warp_q_gamma(
-                    time, qhat[:, i], uf.invertGamma(gamhat[:, i])
-                )
-            d[i] = trapezoid((tmp - q0[:, i]) * (tmp - q0[:, i]), time)
-
-    out = np.sum(d**2)/N
-
-    return out
+    return float(np.exp(x if fval <= err[j] else logC[j]))
 
 
-def find_C_sub(time, qhat, gamhat, q0, srsf=True):
+def joint_to_f(qn, vec, time, id, srsf, mu_psi=None):
+    """
+    Functions before alignment from their amplitude (qn) and phase (vec)
+    representations, one function per column. See choose_C for the arguments.
+    """
+    M = time.shape[0]
+    N = qn.shape[1]
     if srsf:
-        M = qhat.shape[0]
-        tmp = uf.warp_q_gamma(time, qhat[0: (M - 1)], uf.invertGamma(gamhat))
+        q = qn[:M]
+        fn = cumulative_trapezoid(q * np.abs(q), time, axis=0, initial=0)
+        fn = fn - fn[id] + np.sign(qn[M]) * qn[M] ** 2
     else:
-        tmp = uf.warp_f_gamma(time, qhat, uf.invertGamma(gamhat))
-    d = trapezoid((tmp - q0) * (tmp - q0), time)
+        fn = qn
 
-    return d
+    t01 = (time - time[0]) / (time[-1] - time[0])
+    f = np.zeros((M, N))
+    for i in range(N):
+        if mu_psi is None:
+            gam_dev = np.exp(vec[:, i] - vec[:, i].max())
+        else:
+            gam_dev = geo.exp_map(mu_psi, vec[:, i]) ** 2
+        # keep the warping function strictly increasing, so it can be inverted
+        gam = cumulative_trapezoid(
+            np.maximum(gam_dev, 1e-8 * gam_dev.max()), initial=0
+        )
+        # fn(t) = f(gam(t)), so f is fn interpolated from the points gam(t)
+        f[:, i] = np.interp(t01, gam / gam[-1], fn[:, i])
+
+    return f
